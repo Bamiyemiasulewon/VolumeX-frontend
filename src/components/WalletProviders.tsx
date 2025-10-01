@@ -1,65 +1,17 @@
 'use client';
 
-import { useMemo } from 'react';
-import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
-import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
-import { 
-  PhantomWalletAdapter,
-  SolflareWalletAdapter,
-  TrustWalletAdapter,
-  CoinbaseWalletAdapter,
-  LedgerWalletAdapter,
-  MathWalletAdapter,
-  TorusWalletAdapter,
-  Coin98WalletAdapter,
-  BitgetWalletAdapter,
-  TokenPocketWalletAdapter,
-} from '@solana/wallet-adapter-wallets';
+import { WagmiProvider } from 'wagmi';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { config } from '../lib/wagmi';
 
-// Import wallet adapter CSS
-import '@solana/wallet-adapter-react-ui/styles.css';
+const queryClient = new QueryClient();
 
 export function WalletProviders({ children }: { children: React.ReactNode }) {
-  // Use more reliable RPC endpoints
-  const endpoint = useMemo(() => {
-    // You can replace this with your preferred RPC provider
-    // For better reliability, consider using:
-    // - Alchemy: https://www.alchemy.com/solana
-    // - QuickNode: https://www.quicknode.com/chains/sol
-    // - Helius: https://www.helius.dev/
-    
-    const customEndpoint = process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
-    if (customEndpoint) {
-      return customEndpoint;
-    }
-    
-    // Use Solana's official mainnet RPC as primary
-    return 'https://api.mainnet-beta.solana.com';
-  }, []);
-
-  const wallets = useMemo(
-    () => [
-      new PhantomWalletAdapter(),
-      new SolflareWalletAdapter(),
-      new TrustWalletAdapter(),
-      new CoinbaseWalletAdapter(),
-      new LedgerWalletAdapter(),
-      new MathWalletAdapter(),
-      new TorusWalletAdapter(),
-      new Coin98WalletAdapter(),
-      new BitgetWalletAdapter(),
-      new TokenPocketWalletAdapter(),
-    ],
-    []
-  );
-
   return (
-    <ConnectionProvider endpoint={endpoint}>
-      <WalletProvider wallets={wallets} autoConnect>
-        <WalletModalProvider>
-          {children}
-        </WalletModalProvider>
-      </WalletProvider>
-    </ConnectionProvider>
+    <WagmiProvider config={config}>
+      <QueryClientProvider client={queryClient}>
+        {children}
+      </QueryClientProvider>
+    </WagmiProvider>
   );
 }

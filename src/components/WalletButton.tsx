@@ -1,15 +1,17 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useWallet } from '@solana/wallet-adapter-react';
-import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
+import { useAccount, useConnect, useDisconnect } from 'wagmi';
 import { Copy, Check, Wallet, LogOut, ChevronDown } from 'lucide-react';
 import { toast } from 'react-toastify';
 
 export default function WalletButton() {
-  const { publicKey, connected, disconnect } = useWallet();
+  const { address, isConnected } = useAccount();
+  const { connectors, connect } = useConnect();
+  const { disconnect } = useDisconnect();
   const [copied, setCopied] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
+  const [showConnectors, setShowConnectors] = useState(false);
   const [mounted, setMounted] = useState(false);
 
   // Prevent hydration errors by only rendering after mount
@@ -18,9 +20,9 @@ export default function WalletButton() {
   }, []);
 
   const handleCopyAddress = async () => {
-    if (publicKey) {
+    if (address) {
       try {
-        await navigator.clipboard.writeText(publicKey.toBase58());
+        await navigator.clipboard.writeText(address);
         setCopied(true);
         toast.success('Wallet address copied!');
         setTimeout(() => setCopied(false), 2000);
@@ -43,32 +45,64 @@ export default function WalletButton() {
     );
   }
 
-  if (!connected || !publicKey) {
+  if (!isConnected || !address) {
     return (
       <div className="relative">
-        <WalletMultiButton className="!bg-gradient-to-r !from-blue-500 !to-cyan-500 hover:!from-blue-600 hover:!to-cyan-600 !border-0 !rounded !px-2 !py-1.5 md:!px-6 md:!py-3 !text-white !font-medium !shadow-sm hover:!shadow-md !transition-all !duration-200 !text-xs md:!text-sm" />
+        <button
+          onClick={() => setShowConnectors(!showConnectors)}
+          className="bg-black hover:bg-gray-800 border-0 rounded px-2 py-1.5 md:px-6 md:py-3 text-white font-medium shadow-sm hover:shadow-md transition-all duration-200 text-xs md:text-sm flex items-center gap-2"
+        >
+          <Wallet className="w-3 h-3 md:w-4 md:h-4" />
+          Connect Wallet
+        </button>
+        
+        {showConnectors && (
+          <>
+            <div 
+              className="fixed inset-0 z-10" 
+              onClick={() => setShowConnectors(false)}
+            />
+            <div className="absolute right-0 top-full mt-2 w-64 bg-gray-900 backdrop-blur-sm border border-gray-700 rounded-xl shadow-2xl z-20 overflow-hidden">
+              <div className="py-2">
+                {connectors.map((connector) => (
+                  <button
+                    key={connector.uid}
+                    onClick={() => {
+                      connect({ connector });
+                      setShowConnectors(false);
+                    }}
+                    className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-gray-800 transition-colors duration-150 text-left"
+                  >
+                    <Wallet className="w-4 h-4 text-gray-400" />
+                    <span className="text-sm text-gray-200">{connector.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
       </div>
     );
   }
 
-  const shortAddress = `${publicKey.toBase58().slice(0, 4)}...${publicKey.toBase58().slice(-4)}`;
+  const shortAddress = `${address.slice(0, 6)}...${address.slice(-4)}`;
 
   return (
     <div className="relative">
       <div className="flex items-center gap-3">
         {/* Connected Wallet Display - Ultra-compact for mobile */}
         <div 
-          className="flex items-center gap-1 md:gap-3 bg-slate-800/80 backdrop-blur-sm border border-slate-700/50 px-1.5 py-1 md:px-4 md:py-2.5 rounded md:rounded-xl cursor-pointer hover:bg-slate-700/80 transition-all duration-200 shadow-sm md:shadow-lg group"
+          className="flex items-center gap-1 md:gap-3 bg-black backdrop-blur-sm border border-gray-600 px-1.5 py-1 md:px-4 md:py-2.5 rounded md:rounded-xl cursor-pointer hover:bg-gray-800 transition-all duration-200 shadow-sm md:shadow-lg group"
           onClick={() => setShowDropdown(!showDropdown)}
         >
           {/* Status Indicator - minimal on mobile */}
           <div className="flex items-center gap-0.5 md:gap-2">
             <div className="w-1.5 h-1.5 md:w-2.5 md:h-2.5 bg-emerald-400 rounded-full animate-pulse" />
-            <Wallet className="hidden sm:block w-3 h-3 md:w-4 md:h-4 text-cyan-300" />
+            <Wallet className="hidden sm:block w-3 h-3 md:w-4 md:h-4 text-white" />
           </div>
           
           {/* Wallet Address - properly truncated */}
-          <span className="text-xs md:text-sm font-mono font-medium text-gray-200 tracking-tight md:tracking-wider">
+          <span className="text-xs md:text-sm font-mono font-medium text-white tracking-tight md:tracking-wider">
             {shortAddress}
           </span>
           
@@ -78,18 +112,18 @@ export default function WalletButton() {
               e.stopPropagation();
               handleCopyAddress();
             }}
-            className="hidden sm:block p-0.5 md:p-1.5 hover:bg-slate-600/50 rounded transition-colors duration-150"
+            className="hidden sm:block p-0.5 md:p-1.5 hover:bg-gray-700 rounded transition-colors duration-150"
             title="Copy wallet address"
           >
             {copied ? (
               <Check className="w-2.5 h-2.5 md:w-4 md:h-4 text-emerald-400" />
             ) : (
-              <Copy className="w-2.5 h-2.5 md:w-4 md:h-4 text-gray-400 hover:text-cyan-300" />
+              <Copy className="w-2.5 h-2.5 md:w-4 md:h-4 text-gray-300 hover:text-white" />
             )}
           </button>
           
           {/* Dropdown Arrow - minimal */}
-          <ChevronDown className={`w-2.5 h-2.5 md:w-4 md:h-4 text-gray-400 transition-transform duration-200 ${showDropdown ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`w-2.5 h-2.5 md:w-4 md:h-4 text-gray-300 transition-transform duration-200 ${showDropdown ? 'rotate-180' : ''}`} />
         </div>
       </div>
 
@@ -103,15 +137,15 @@ export default function WalletButton() {
           />
           
           {/* Dropdown Content */}
-          <div className="absolute right-0 top-full mt-2 w-72 bg-slate-800/95 backdrop-blur-sm border border-slate-700/50 rounded-xl shadow-2xl z-20 overflow-hidden">
+          <div className="absolute right-0 top-full mt-2 w-72 bg-gray-900 backdrop-blur-sm border border-gray-700 rounded-xl shadow-2xl z-20 overflow-hidden">
             {/* Wallet Info */}
-            <div className="px-4 py-3 border-b border-slate-700/50">
+            <div className="px-4 py-3 border-b border-gray-700">
               <div className="flex items-center gap-2 mb-2">
                 <div className="w-2 h-2 bg-emerald-400 rounded-full" />
                 <span className="text-xs text-emerald-300 font-semibold uppercase tracking-wide">Connected</span>
               </div>
               <div className="text-xs text-gray-400 font-mono break-all leading-relaxed">
-                {publicKey.toBase58()}
+                {address}
               </div>
             </div>
             
@@ -119,7 +153,7 @@ export default function WalletButton() {
             <div className="py-2">
               <button
                 onClick={handleCopyAddress}
-                className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-slate-700/50 transition-colors duration-150 text-left"
+                className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-gray-800 transition-colors duration-150 text-left"
               >
                 {copied ? (
                   <Check className="w-4 h-4 text-emerald-400" />

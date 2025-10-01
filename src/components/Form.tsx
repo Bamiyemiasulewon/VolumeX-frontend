@@ -1,11 +1,11 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { useWallet, useConnection } from '@solana/wallet-adapter-react';
-import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
+import { useAccount, useBalance } from 'wagmi';
 import { toast } from 'react-toastify';
 import { Play, StopCircle, AlertCircle } from 'lucide-react';
 import { API_ENDPOINTS, checkTokenPool } from '@/lib/api';
+import { isAddress } from 'viem';
 
 interface Platform {
   id: string;
@@ -46,14 +46,17 @@ interface FormData {
   tokenAddress: string;
   numberOfTrades: number;
   duration: number; // in minutes
-  tradeSize: number; // in SOL
+  tradeSize: number; // in ETH/BNB
   slippageTolerance: number;
   mode: 'boost' | 'bump' | 'advanced' | 'trending';
   customDelayMin?: number;
   customDelayMax?: number;
+  // Network selection for BNB/ETH
+  network: 'bsc' | 'ethereum';
+  baseToken: 'bnb' | 'eth' | 'wbnb' | 'weth';
   // Trending-specific fields
-  selectedPlatforms: string[];
-  trendingIntensity: string;
+  selectedPlatforms?: string[];
+  trendingIntensity?: string;
 }
 
 
@@ -64,8 +67,10 @@ interface FormProps {
 }
 
 export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
-  const { connected, publicKey } = useWallet();
-  const { connection } = useConnection();
+  const { address, isConnected } = useAccount();
+  const { data: balance } = useBalance({
+    address: address,
+  });
   
   const [formData, setFormData] = useState<FormData>({
     tokenAddress: '',
@@ -74,12 +79,12 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
     tradeSize: 0.01,
     slippageTolerance: 1,
     mode: 'bump',
+    network: 'ethereum',
+    baseToken: 'eth',
     selectedPlatforms: [],
     trendingIntensity: 'aggressive',
   });
 
-  // const [tokens, setTokens] = useState<Token[]>([]);
-  const [solBalance, setSolBalance] = useState<number>(0);
   const [isValidating, setIsValidating] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [poolStatus, setPoolStatus] = useState<{ exists?: boolean; loading?: boolean }>({});
@@ -183,62 +188,24 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
     fetchTrendingData();
   }, []);
 
-  // Fetch SOL balance
-  useEffect(() => {
-    const fetchBalance = async () => {
-      if (connected && publicKey && connection) {
-        try {
-          // Add timeout to prevent hanging requests
-          const timeoutPromise = new Promise((_, reject) => 
-            setTimeout(() => reject(new Error('Balance fetch timeout')), 10000)
-          );
-          
-          const balancePromise = connection.getBalance(publicKey);
-          const balance = await Promise.race([balancePromise, timeoutPromise]) as number;
-          
-          setSolBalance(balance / LAMPORTS_PER_SOL);
-        } catch (error) {
-          console.warn('Failed to fetch balance:', error instanceof Error ? error.message : 'Unknown error');
-          // Set a default balance to prevent form blocking
-          setSolBalance(0);
-        }
-      } else {
-        setSolBalance(0);
-      }
-    };
-
-    // Add delay to let connection establish
-    const timeout = setTimeout(fetchBalance, 1000);
-    return () => clearTimeout(timeout);
-  }, [connected, publicKey, connection]);
 
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {};
 
-    if (!connected) {
+    if (!isConnected) {
       newErrors.wallet = 'Please connect your wallet first';
     }
 
-    // Only check balance if we successfully fetched it and user is connected
-    if (connected && solBalance === 0) {
-      newErrors.balance = 'Unable to fetch SOL balance. Please ensure you have sufficient SOL (minimum 0.1 SOL recommended)';
-    } else if (connected && solBalance > 0 && solBalance < 0.01) {
-      newErrors.balance = 'Low SOL balance. Minimum 0.01 SOL required for trading';
+    // Check balance if available
+    const currentBalance = balance ? parseFloat(balance.formatted) : 0;
+    if (isConnected && currentBalance < 0.01) {
+      newErrors.balance = `Low ${formData.baseToken.toUpperCase()} balance. Minimum 0.01 ${formData.baseToken.toUpperCase()} required for trading`;
     }
 
     if (!formData.tokenAddress) {
       newErrors.tokenAddress = 'Token address is required';
-    } else {
-      try {
-        new PublicKey(formData.tokenAddress);
-        
-        // UPDATED FOR SMITHII LOGIC: Check pool existence
-        if (poolStatus.exists === false) {
-          newErrors.tokenAddress = 'No Raydium pool found for this token. Volume bot requires an existing pool.';
-        }
-      } catch {
-        newErrors.tokenAddress = 'Invalid Solana address';
-      }
+    } else if (!isAddress(formData.tokenAddress)) {
+      newErrors.tokenAddress = 'Invalid token address format';
     }
 
     if (formData.numberOfTrades < 10 || formData.numberOfTrades > 100) {
@@ -249,8 +216,8 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
       newErrors.duration = 'Duration must be between 1 and 1,440 minutes (24 hours)';
     }
 
-    if (formData.tradeSize < 0.01 || formData.tradeSize > 0.1) {
-      newErrors.tradeSize = 'Trade size must be between 0.01 and 0.1 SOL';
+    if (formData.tradeSize < 0.001 || formData.tradeSize > 1) {
+      newErrors.tradeSize = `Trade size must be between 0.001 and 1 ${formData.baseToken.toUpperCase()}`;
     }
 
     if (formData.slippageTolerance < 0.1 || formData.slippageTolerance > 10) {
@@ -281,21 +248,6 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
     setIsValidating(true);
     
     try {
-      // Additional validation: Check if token address exists
-      if (formData.tokenAddress !== 'So11111111111111111111111111111111111111112') {
-        try {
-          const tokenMint = new PublicKey(formData.tokenAddress);
-          const accountInfo = await connection.getAccountInfo(tokenMint);
-          if (!accountInfo) {
-            throw new Error('Token not found');
-          }
-        } catch {
-          toast.error('Invalid token address or token does not exist');
-          setIsValidating(false);
-          return;
-        }
-      }
-
       onStartBot(formData);
       toast.success('Volume bot started successfully!');
     } catch (error) {
@@ -453,43 +405,43 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
   const getDifficultyColor = (difficulty: string) => {
     switch (difficulty.toLowerCase()) {
       case 'low':
-        return 'text-green-600 dark:text-green-400';
+        return 'text-green-600';
       case 'medium':
-        return 'text-yellow-600 dark:text-yellow-400';
+        return 'text-yellow-600';
       case 'high':
-        return 'text-red-600 dark:text-red-400';
+        return 'text-red-600';
       default:
-        return 'text-gray-600 dark:text-gray-400';
+        return 'text-gray-600';
     }
   };
 
   return (
     <div className="w-full max-w-5xl mx-auto px-mobile-xs mobile-m:px-mobile-sm md:px-mobile-md">
       {/* Mobile-Optimized Form Container */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl md:rounded-2xl shadow-lg md:shadow-xl border border-gray-200 dark:border-gray-700 p-4 mobile-m:p-6 md:p-6 lg:p-8 mb-4 md:mb-6">
+      <div className="bg-white rounded-xl md:rounded-2xl shadow-lg md:shadow-xl border border-gray-200 p-4 mobile-m:p-6 md:p-6 lg:p-8 mb-4 md:mb-6">
         {/* Improved Header with Better Mobile Spacing */}
         <div className="mb-6 md:mb-8 text-center md:text-left">
-          <h2 className="text-xl mobile-m:text-2xl md:text-3xl lg:text-4xl font-bold text-gray-800 dark:text-white mb-3 md:mb-4">
+          <h2 className="text-xl mobile-m:text-2xl md:text-3xl lg:text-4xl font-bold text-black mb-3 md:mb-4">
             Volume Bot Configuration
           </h2>
-          <p className="text-sm mobile-m:text-base md:text-lg text-gray-600 dark:text-gray-400 leading-relaxed">
-            Configure your Solana token volume boosting parameters
+          <p className="text-sm mobile-m:text-base md:text-lg text-black leading-relaxed">
+            Configure your BNB/ETH token volume boosting parameters
           </p>
         </div>
 
         {/* Enhanced Wallet Status Section */}
-        <div className="mb-6 md:mb-8 p-4 mobile-m:p-5 md:p-6 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-700 dark:to-gray-600 rounded-lg md:rounded-xl border border-gray-200 dark:border-gray-600">
+        <div className="mb-6 md:mb-8 p-4 mobile-m:p-5 md:p-6 bg-gradient-to-r from-gray-50 to-gray-100 rounded-lg md:rounded-xl border border-gray-200">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 md:gap-6">
             <div className="flex items-center gap-3">
-              <div className={`w-4 h-4 mobile-m:w-5 mobile-m:h-5 rounded-full ${connected ? 'bg-green-500' : 'bg-red-500'} animate-pulse`} />
-              <span className="text-sm mobile-m:text-base font-semibold text-gray-700 dark:text-gray-200">
-                {connected ? 'Wallet Connected' : 'Wallet Not Connected'}
+              <div className={`w-4 h-4 mobile-m:w-5 mobile-m:h-5 rounded-full ${isConnected ? 'bg-green-500' : 'bg-red-500'} animate-pulse`} />
+              <span className="text-sm mobile-m:text-base font-semibold text-black">
+                {isConnected ? 'Wallet Connected' : 'Wallet Not Connected'}
               </span>
             </div>
-            {connected && (
-              <div className="bg-white dark:bg-gray-800 px-4 py-2.5 rounded-lg border border-gray-200 dark:border-gray-600 shadow-sm">
-                <span className="text-sm mobile-m:text-base font-mono text-gray-600 dark:text-gray-400">
-                  Balance: <span className="font-bold text-blue-600 dark:text-blue-400">{solBalance.toFixed(4)} SOL</span>
+            {isConnected && balance && (
+              <div className="bg-white px-4 py-2.5 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-sm mobile-m:text-base font-mono text-black">
+                  Balance: <span className="font-bold text-blue-600">{parseFloat(balance.formatted).toFixed(4)} {balance.symbol}</span>
                 </span>
               </div>
             )}
@@ -499,16 +451,16 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
         <form onSubmit={handleSubmit} className="space-y-6 md:space-y-8">
           {/* Enhanced Token Address Input */}
           <div className="space-y-3">
-            <label className="block text-sm mobile-m:text-base font-semibold text-gray-700 dark:text-gray-300">
-              Token Address (SPL Token Mint)
+            <label className="block text-sm mobile-m:text-base font-semibold text-black">
+              Token Address (ERC-20/BEP-20)
             </label>
             <div className="relative">
               <input
                 type="text"
                 value={formData.tokenAddress}
                 onChange={(e) => handleInputChange('tokenAddress', e.target.value)}
-                placeholder="Enter Solana token address..."
-                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 dark:border-gray-600 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 dark:bg-gray-700 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 touch-manipulation pr-12"
+                placeholder="Enter token contract address..."
+                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-gray-900 placeholder-gray-400 touch-manipulation pr-12"
                 disabled={isRunning}
               />
               {/* UPDATED FOR SMITHII LOGIC: Pool status indicator */}
@@ -527,17 +479,59 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
               </div>
             </div>
             {errors.tokenAddress && (
-              <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border-l-4 border-red-400">
+              <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 rounded-lg border-l-4 border-red-400">
                 <AlertCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                <p className="text-sm text-red-600 dark:text-red-400">{errors.tokenAddress}</p>
+                <p className="text-sm text-red-600">{errors.tokenAddress}</p>
               </div>
             )}
+          </div>
+
+          {/* Network Selection */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mobile-m:gap-6 lg:gap-8">
+            <div className="space-y-3">
+              <label className="block text-sm mobile-m:text-base font-semibold text-black">
+                Network
+              </label>
+              <select
+                value={formData.network}
+                onChange={(e) => handleInputChange('network', e.target.value as 'bsc' | 'ethereum')}
+                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-gray-900 touch-manipulation"
+                disabled={isRunning}
+              >
+                <option value="ethereum">Ethereum</option>
+                <option value="bsc">Binance Smart Chain</option>
+              </select>
+            </div>
+
+            <div className="space-y-3">
+              <label className="block text-sm mobile-m:text-base font-semibold text-black">
+                Base Token
+              </label>
+              <select
+                value={formData.baseToken}
+                onChange={(e) => handleInputChange('baseToken', e.target.value as 'bnb' | 'eth' | 'wbnb' | 'weth')}
+                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-gray-900 touch-manipulation"
+                disabled={isRunning}
+              >
+                {formData.network === 'ethereum' ? (
+                  <>
+                    <option value="eth">ETH</option>
+                    <option value="weth">WETH</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="bnb">BNB</option>
+                    <option value="wbnb">WBNB</option>
+                  </>
+                )}
+              </select>
+            </div>
           </div>
 
           {/* Enhanced Trading Parameters Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mobile-m:gap-6 lg:gap-8">
             <div className="space-y-3">
-              <label className="block text-sm mobile-m:text-base font-semibold text-gray-700 dark:text-gray-300">
+              <label className="block text-sm mobile-m:text-base font-semibold text-black">
                 Number of Trades
               </label>
               <input
@@ -546,19 +540,19 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                 max="100"
                 value={formData.numberOfTrades}
                 onChange={(e) => handleInputChange('numberOfTrades', parseInt(e.target.value))}
-                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 dark:border-gray-600 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 dark:bg-gray-700 dark:text-white touch-manipulation"
+                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-black touch-manipulation"
                 disabled={isRunning}
               />
               {errors.numberOfTrades && (
-                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border-l-4 border-red-400">
+                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 rounded-lg border-l-4 border-red-400">
                   <AlertCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                  <p className="text-sm text-red-600 dark:text-red-400">{errors.numberOfTrades}</p>
+                  <p className="text-sm text-red-600">{errors.numberOfTrades}</p>
                 </div>
               )}
             </div>
 
             <div className="space-y-3">
-              <label className="block text-sm mobile-m:text-base font-semibold text-gray-700 dark:text-gray-300">
+              <label className="block text-sm mobile-m:text-base font-semibold text-black">
                 Duration (minutes)
               </label>
               <input
@@ -567,13 +561,13 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                 max="1440"
                 value={formData.duration}
                 onChange={(e) => handleInputChange('duration', parseInt(e.target.value))}
-                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 dark:border-gray-600 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 dark:bg-gray-700 dark:text-white touch-manipulation"
+                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-black touch-manipulation"
                 disabled={isRunning}
               />
               {errors.duration && (
-                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border-l-4 border-red-400">
+                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 rounded-lg border-l-4 border-red-400">
                   <AlertCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                  <p className="text-sm text-red-600 dark:text-red-400">{errors.duration}</p>
+                  <p className="text-sm text-red-600">{errors.duration}</p>
                 </div>
               )}
             </div>
@@ -582,29 +576,29 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
           {/* Trade Size and Slippage Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mobile-m:gap-6 lg:gap-8">
             <div className="space-y-3">
-              <label className="block text-sm mobile-m:text-base font-semibold text-gray-700 dark:text-gray-300">
-                Trade Size (SOL)
+              <label className="block text-sm mobile-m:text-base font-semibold text-black">
+                Trade Size ({formData.baseToken.toUpperCase()})
               </label>
               <input
                 type="number"
-                min="0.01"
-                max="0.1"
+                min="0.001"
+                max="1"
                 step="0.001"
                 value={formData.tradeSize}
                 onChange={(e) => handleInputChange('tradeSize', parseFloat(e.target.value))}
-                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 dark:border-gray-600 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 dark:bg-gray-700 dark:text-white touch-manipulation"
+                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-black touch-manipulation"
                 disabled={isRunning}
               />
               {errors.tradeSize && (
-                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border-l-4 border-red-400">
+                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 rounded-lg border-l-4 border-red-400">
                   <AlertCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                  <p className="text-sm text-red-600 dark:text-red-400">{errors.tradeSize}</p>
+                  <p className="text-sm text-red-600">{errors.tradeSize}</p>
                 </div>
               )}
             </div>
 
             <div className="space-y-3">
-              <label className="block text-sm mobile-m:text-base font-semibold text-gray-700 dark:text-gray-300">
+              <label className="block text-sm mobile-m:text-base font-semibold text-black">
                 Slippage Tolerance (%)
               </label>
               <input
@@ -614,13 +608,13 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                 step="0.1"
                 value={formData.slippageTolerance}
                 onChange={(e) => handleInputChange('slippageTolerance', parseFloat(e.target.value))}
-                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 dark:border-gray-600 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 dark:bg-gray-700 dark:text-white touch-manipulation"
+                className="w-full h-12 mobile-m:h-14 px-4 mobile-m:px-5 py-3 mobile-m:py-4 text-base border-2 border-gray-300 rounded-lg md:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-black touch-manipulation"
                 disabled={isRunning}
               />
               {errors.slippageTolerance && (
-                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border-l-4 border-red-400">
+                <div className="flex items-center gap-2 mt-2 p-3 bg-red-50 rounded-lg border-l-4 border-red-400">
                   <AlertCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                  <p className="text-sm text-red-600 dark:text-red-400">{errors.slippageTolerance}</p>
+                  <p className="text-sm text-red-600">{errors.slippageTolerance}</p>
                 </div>
               )}
             </div>
@@ -628,7 +622,7 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
 
           {/* Enhanced Trading Mode Selection */}
           <div className="space-y-5">
-            <label className="block text-sm mobile-m:text-base font-semibold text-gray-700 dark:text-gray-300 mb-1">
+            <label className="block text-sm mobile-m:text-base font-semibold text-black mb-1">
               Trading Mode
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mobile-m:gap-4">
@@ -640,7 +634,7 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                   className={`relative p-4 mobile-m:p-5 rounded-lg md:rounded-xl border-2 transition-all duration-200 min-h-[80px] mobile-m:min-h-[90px] ${
                     formData.mode === mode
                       ? 'bg-blue-600 text-white border-blue-500 shadow-lg scale-[1.02]'
-                      : 'bg-gray-50 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-600 hover:border-blue-300 dark:hover:border-blue-400 hover:scale-[1.01]'
+                      : 'bg-gray-50 text-black border-gray-300 hover:bg-gray-100 hover:border-blue-300 hover:scale-[1.01]'
                   } touch-manipulation active:scale-[0.98]`}
                   disabled={isRunning}
                 >
@@ -655,8 +649,8 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                 </button>
               ))}
             </div>
-            <div className="p-4 mobile-m:p-5 bg-blue-50 dark:bg-blue-900/20 rounded-lg md:rounded-xl border border-blue-200 dark:border-blue-800">
-              <p className="text-sm mobile-m:text-base text-blue-700 dark:text-blue-300 font-medium leading-relaxed">
+            <div className="p-4 mobile-m:p-5 bg-blue-50 rounded-lg md:rounded-xl border border-blue-200">
+              <p className="text-sm mobile-m:text-base text-blue-700 font-medium leading-relaxed">
                 {getModeDescription()}
               </p>
             </div>
@@ -664,13 +658,13 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
 
           {/* Mobile-Optimized Advanced Mode Settings */}
           {formData.mode === 'advanced' && (
-            <div className="p-4 sm:p-6 bg-gray-50 dark:bg-gray-700 rounded-lg sm:rounded-xl border border-gray-200 dark:border-gray-600">
-              <h3 className="text-base sm:text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">
+            <div className="p-4 sm:p-6 bg-gray-50 rounded-lg sm:rounded-xl border border-gray-200">
+              <h3 className="text-base sm:text-lg font-semibold text-black mb-4">
                 Custom Delay Settings
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
                 <div className="space-y-2">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  <label className="block text-sm font-medium text-black">
                     Min Delay (seconds)
                   </label>
                   <input
@@ -678,19 +672,19 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                     min="1"
                     value={formData.customDelayMin || ''}
                     onChange={(e) => handleInputChange('customDelayMin', parseInt(e.target.value))}
-                    className="w-full px-4 py-3 text-sm sm:text-base border-2 border-gray-300 dark:border-gray-600 rounded-lg sm:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 dark:bg-gray-700 dark:text-white"
+                    className="w-full px-4 py-3 text-sm sm:text-base border-2 border-gray-300 rounded-lg sm:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-black"
                     disabled={isRunning}
                     placeholder="e.g., 5"
                   />
                   {errors.customDelayMin && (
-                    <div className="flex items-center gap-2 mt-1 p-2 bg-red-50 dark:bg-red-900/20 rounded-lg border-l-4 border-red-400">
+                    <div className="flex items-center gap-2 mt-1 p-2 bg-red-50 rounded-lg border-l-4 border-red-400">
                       <AlertCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                      <p className="text-sm text-red-600 dark:text-red-400">{errors.customDelayMin}</p>
+                      <p className="text-sm text-red-600">{errors.customDelayMin}</p>
                     </div>
                   )}
                 </div>
                 <div className="space-y-2">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  <label className="block text-sm font-medium text-black">
                     Max Delay (seconds)
                   </label>
                   <input
@@ -698,14 +692,14 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                     min="1"
                     value={formData.customDelayMax || ''}
                     onChange={(e) => handleInputChange('customDelayMax', parseInt(e.target.value))}
-                    className="w-full px-4 py-3 text-sm sm:text-base border-2 border-gray-300 dark:border-gray-600 rounded-lg sm:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 dark:bg-gray-700 dark:text-white"
+                    className="w-full px-4 py-3 text-sm sm:text-base border-2 border-gray-300 rounded-lg sm:rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200 bg-white text-black"
                     disabled={isRunning}
                     placeholder="e.g., 30"
                   />
                   {errors.customDelayMax && (
-                    <div className="flex items-center gap-2 mt-1 p-2 bg-red-50 dark:bg-red-900/20 rounded-lg border-l-4 border-red-400">
+                    <div className="flex items-center gap-2 mt-1 p-2 bg-red-50 rounded-lg border-l-4 border-red-400">
                       <AlertCircle className="h-4 w-4 text-red-500 flex-shrink-0" />
-                      <p className="text-sm text-red-600 dark:text-red-400">{errors.customDelayMax}</p>
+                      <p className="text-sm text-red-600">{errors.customDelayMax}</p>
                     </div>
                   )}
                 </div>
@@ -717,8 +711,8 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
           {formData.mode === 'trending' && (
             <div className="space-y-6">
               {/* Platform Selection */}
-              <div className="p-4 sm:p-6 bg-gradient-to-br from-purple-50 to-blue-50 dark:from-purple-900/20 dark:to-blue-900/20 rounded-lg sm:rounded-xl border border-purple-200 dark:border-purple-800">
-                <h3 className="text-base sm:text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">
+              <div className="p-4 sm:p-6 bg-gradient-to-br from-purple-50 to-blue-50 rounded-lg sm:rounded-xl border border-purple-200">
+                <h3 className="text-base sm:text-lg font-semibold text-black mb-4">
                   Select Trending Platforms
                 </h3>
                 <div className="grid grid-cols-1 gap-2 sm:gap-3 mb-4">
@@ -730,7 +724,7 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                       className={`p-3 sm:p-4 rounded-lg border-2 transition-all duration-200 text-left min-h-[80px] sm:min-h-[90px] ${
                         formData.selectedPlatforms.includes(platform.id)
                           ? 'bg-blue-600 text-white border-blue-500 shadow-lg transform scale-[1.02]'
-                          : 'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-600 hover:scale-[1.01]'
+                          : 'bg-white text-black border-gray-300 hover:bg-gray-50 hover:scale-[1.01]'
                       } touch-manipulation active:scale-[0.98]`}
                       disabled={isRunning}
                     >
@@ -751,7 +745,7 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                         <span className={`text-xs sm:text-sm px-2 sm:px-3 py-1 rounded-full font-semibold flex-shrink-0 ${
                           formData.selectedPlatforms.includes(platform.id) 
                             ? 'bg-white/20 text-white' 
-                            : `bg-gray-100 dark:bg-gray-600 ${getDifficultyColor(platform.difficulty)}`
+                            : `bg-gray-100 ${getDifficultyColor(platform.difficulty)}`
                         }`}>
                           {platform.difficulty.toUpperCase()}
                         </span>
@@ -768,8 +762,8 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                 </div>
                 
                 {formData.selectedPlatforms.length === 0 && (
-                  <div className="p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
-                    <p className="text-sm text-yellow-700 dark:text-yellow-300">
+                  <div className="p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+                    <p className="text-sm text-yellow-700">
                       ⚠️ Please select at least one platform to calculate trending costs
                     </p>
                   </div>
@@ -777,8 +771,8 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
               </div>
               
               {/* Intensity Selection */}
-              <div className="p-4 sm:p-6 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 rounded-lg sm:rounded-xl border border-green-200 dark:border-green-800">
-                <h3 className="text-base sm:text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">
+              <div className="p-4 sm:p-6 bg-gradient-to-br from-green-50 to-emerald-50 rounded-lg sm:rounded-xl border border-green-200">
+                <h3 className="text-base sm:text-lg font-semibold text-black mb-4">
                   Trending Intensity
                 </h3>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
@@ -790,7 +784,7 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                       className={`p-3 sm:p-4 rounded-lg border-2 transition-all duration-200 text-center min-h-[100px] sm:min-h-[110px] ${
                         formData.trendingIntensity === intensity.id
                           ? 'bg-green-600 text-white border-green-500 shadow-lg transform scale-[1.02]'
-                          : 'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-600 hover:scale-[1.01]'
+                          : 'bg-white text-black border-gray-300 hover:bg-gray-50 hover:scale-[1.01]'
                       } touch-manipulation active:scale-[0.98]`}
                       disabled={isRunning}
                     >
@@ -805,7 +799,7 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                           <span className={`text-xs sm:text-sm px-2 py-1 rounded-full font-semibold ${
                             formData.trendingIntensity === intensity.id 
                               ? 'bg-white/20 text-white' 
-                              : 'bg-gray-100 dark:bg-gray-600 text-gray-600 dark:text-gray-400'
+                              : 'bg-gray-100 text-gray-600'
                           }`}>
                             {intensity.multiplier}x
                           </span>
@@ -821,15 +815,15 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
               
               {/* Cost Estimate */}
               {(isCalculatingCosts || costEstimate) && (
-                <div className="p-4 sm:p-6 bg-gradient-to-br from-indigo-50 to-cyan-50 dark:from-indigo-900/20 dark:to-cyan-900/20 rounded-lg sm:rounded-xl border border-indigo-200 dark:border-indigo-800">
-                  <h3 className="text-base sm:text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4">
+                <div className="p-4 sm:p-6 bg-gradient-to-br from-indigo-50 to-cyan-50 rounded-lg sm:rounded-xl border border-indigo-200">
+                  <h3 className="text-base sm:text-lg font-semibold text-black mb-4">
                     💰 Cost Estimation
                   </h3>
                   
                   {isCalculatingCosts ? (
                     <div className="flex items-center justify-center py-8">
                       <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-                      <span className="ml-3 text-gray-600 dark:text-gray-400">Calculating costs...</span>
+                      <span className="ml-3 text-gray-600">Calculating costs...</span>
                     </div>
                   ) : costEstimate ? (
                     <div className="space-y-4">
@@ -913,16 +907,16 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
                         </div>
                       )}
                       
-                      {/* SOL Balance Warning */}
-                      {costEstimate.total_cost_sol > solBalance && connected && (
+                      {/* Balance Warning */}
+                      {costEstimate.total_cost_sol > (balance ? parseFloat(balance.formatted) : 0) && isConnected && balance && (
                         <div className="bg-red-50 dark:bg-red-900/20 p-4 rounded-lg border border-red-200 dark:border-red-800">
                           <div className="flex items-center gap-2">
                             <AlertCircle className="h-5 w-5 text-red-500 flex-shrink-0" />
                             <div>
-                              <h4 className="font-medium text-red-800 dark:text-red-200">Insufficient SOL Balance</h4>
+                              <h4 className="font-medium text-red-800 dark:text-red-200">Insufficient {balance.symbol} Balance</h4>
                               <p className="text-sm text-red-700 dark:text-red-300">
-                                You need {costEstimate.total_cost_sol.toFixed(3)} SOL but only have {solBalance.toFixed(4)} SOL. 
-                                Please add {(costEstimate.total_cost_sol - solBalance).toFixed(3)} more SOL to your wallet.
+                                You need {costEstimate.total_cost_sol.toFixed(3)} {balance.symbol} but only have {parseFloat(balance.formatted).toFixed(4)} {balance.symbol}. 
+                                Please add {(costEstimate.total_cost_sol - parseFloat(balance.formatted)).toFixed(3)} more {balance.symbol} to your wallet.
                               </p>
                             </div>
                           </div>
@@ -969,7 +963,7 @@ export default function Form({ onStartBot, onStopBot, isRunning }: FormProps) {
               {!isRunning ? (
                 <button
                   type="submit"
-                  disabled={isValidating || !connected}
+                  disabled={isValidating || !isConnected}
                   className="w-full bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 disabled:from-gray-400 disabled:to-gray-500 text-white font-bold py-4 mobile-m:py-5 px-6 rounded-xl md:rounded-2xl transition-all duration-300 shadow-lg hover:shadow-xl disabled:shadow-none flex items-center justify-center gap-3 text-base mobile-m:text-lg touch-manipulation transform hover:scale-[1.02] active:scale-[0.98] disabled:transform-none min-h-[56px] mobile-m:min-h-[64px]"
                 >
                   {isValidating ? (

@@ -12,8 +12,8 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "SNOWPIERCER - Solana Volume Trading Bot",
-  description: "Professional multi-platform Solana volume trading bot with trending capabilities and mobile-first design",
+  title: "VOLUME-X - BNB & ETH Volume Trading Bot",
+  description: "Professional multi-platform BNB and ETH volume trading bot with trending capabilities and mobile-first design",
   manifest: '/manifest.json',
   icons: {
     icon: '/favicon.ico',
@@ -22,7 +22,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
-    title: 'SNOWPIERCER',
+    title: 'VOLUME-X',
   },
 };
 

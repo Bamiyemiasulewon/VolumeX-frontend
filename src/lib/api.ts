@@ -1,5 +1,5 @@
-// API Configuration and Utilities for Snowpiercer VolumeBot
-// Backend: https://snowpiercer-backend-1.onrender.com
+// API Configuration and Utilities for VOLUME-X VolumeBot
+// Backend: For BNB & ETH Volume Trading
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
@@ -48,18 +48,21 @@ export interface ApiResponse<T = unknown> {
 }
 
 export interface SwapQuoteRequest {
-  inputMint: string;
-  outputMint: string;
-  amount: number;
-  slippageBps: number;
+  inputToken: string;
+  outputToken: string;
+  amount: string;
+  slippagePercent: number;
+  network: 'bsc' | 'ethereum';
+  walletAddress: string;
 }
 
 export interface SwapQuoteResponse {
-  swapTransaction: string;
-  inputAmount: number;
-  outputAmount: number;
+  transaction: string;
+  inputAmount: string;
+  outputAmount: string;
   priceImpact: number;
-  fees: number;
+  fees: string;
+  gasEstimate: string;
 }
 
 export interface TokenInfo {
@@ -75,14 +78,15 @@ export type BotMode = 'boost' | 'bump' | 'advanced' | 'trending';
 
 export interface BotParams {
   user_wallet: string;
-  token_mint: string;
+  token_address: string;
+  network: 'bsc' | 'ethereum';
+  base_token: 'bnb' | 'eth' | 'wbnb' | 'weth';
   mode: BotMode;
-  num_makers: number;
+  num_trades: number;
   duration_hours: number;
-  trade_size_sol: number;
+  trade_size: number;
   slippage_pct: number;
   target_price_usd?: number;
-  use_jito?: boolean;
   custom_delay_min?: number;
   custom_delay_max?: number;
   selected_platforms?: string[];

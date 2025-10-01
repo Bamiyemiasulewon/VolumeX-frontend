@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { useWallet } from '@solana/wallet-adapter-react';
+import { useAccount } from 'wagmi';
 import { toast, ToastContainer } from 'react-toastify';
 import dynamic from 'next/dynamic';
 
@@ -31,6 +31,9 @@ interface FormData {
   mode: 'boost' | 'bump' | 'advanced' | 'trending';
   customDelayMin?: number;
   customDelayMax?: number;
+  // Network selection for BNB/ETH
+  network: 'bsc' | 'ethereum';
+  baseToken: 'bnb' | 'eth' | 'wbnb' | 'weth';
   // Trending-specific fields
   selectedPlatforms?: string[];
   trendingIntensity?: string;
@@ -64,7 +67,7 @@ interface TradeLog {
 }
 
 export default function Home() {
-  const { publicKey } = useWallet();
+  const { address, isConnected } = useAccount();
   
   const [isRunning, setIsRunning] = useState(false);
   const [stats, setStats] = useState<ProgressStats>({
@@ -139,23 +142,24 @@ export default function Home() {
   // UPDATED FOR SMITHII LOGIC: Client-side trading functions removed - now handled by backend
 
   const startBot = async (config: FormData) => {
-    if (!publicKey) {
+    if (!address || !isConnected) {
       toast.error('Please connect your wallet first');
       return;
     }
     
     try {
-      // UPDATED FOR SMITHII LOGIC: Call backend API to start volume bot
+      // UPDATED FOR VOLUME-X: Call backend API to start volume bot for BNB/ETH
       const botParams: BotParams = {
-        user_wallet: publicKey.toString(),
-        token_mint: config.tokenAddress,
+        user_wallet: address,
+        token_address: config.tokenAddress,
+        network: config.network,
+        base_token: config.baseToken,
         mode: config.mode,
-        num_makers: config.numberOfTrades, // Using numberOfTrades as makers for now
+        num_trades: config.numberOfTrades,
         duration_hours: config.duration / 60, // Convert minutes to hours
-        trade_size_sol: config.tradeSize,
+        trade_size: config.tradeSize,
         slippage_pct: config.slippageTolerance,
         target_price_usd: config.mode === 'bump' ? 0.1 : undefined, // Mock target price
-        use_jito: config.mode === 'advanced',
         custom_delay_min: config.customDelayMin,
         custom_delay_max: config.customDelayMax,
         selected_platforms: config.selectedPlatforms,
@@ -177,7 +181,7 @@ export default function Home() {
           estimatedCompletion: config.duration,
           currentStatus: 'running',
           currentJobId: jobData.job_id,
-          totalMakers: botParams.num_makers,
+          totalMakers: botParams.num_trades,
           completedMakers: 0
         });
         setTradeLogs([]);
@@ -278,17 +282,17 @@ export default function Home() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
-      {/* MOBILE-OPTIMIZED: Expanded header for large SNOWPIERCER text */}
+    <div className="min-h-screen bg-white">
+      {/* MOBILE-OPTIMIZED: Expanded header for large VOLUME-X text */}
       <NoSSR fallback={
-        <div className="h-12 mobile-m:h-16 sm:h-20 md:h-24 lg:h-28 xl:h-32 bg-slate-900 animate-pulse" />
+        <div className="h-12 mobile-m:h-16 sm:h-20 md:h-24 lg:h-28 xl:h-32 bg-gray-100 animate-pulse" />
       }>
         <MobileHeader />
       </NoSSR>
       
       {/* Wallet section under header */}
       <NoSSR fallback={
-        <div className="h-14 bg-slate-800/30 animate-pulse border-b border-gray-700/20" />
+        <div className="h-14 bg-gray-100 animate-pulse border-b border-gray-200" />
       }>
         <WalletSection />
       </NoSSR>
@@ -298,11 +302,11 @@ export default function Home() {
         <NoSSR fallback={
           <div className="flex flex-col items-center justify-center min-h-[50vh] space-y-mobile-md">
             <div className="animate-spin rounded-full h-8 w-8 mobile-m:h-10 mobile-m:w-10 md:h-12 md:w-12 border-2 md:border-4 border-blue-500 border-t-transparent" />
-            <span className="text-mobile-sm mobile-m:text-mobile-base text-gray-600 dark:text-gray-400 font-medium">
-              Loading VolumeBot...
+            <span className="text-mobile-sm mobile-m:text-mobile-base text-gray-700 font-medium">
+              Loading VOLUME-X...
             </span>
             {isMobile && (
-              <p className="text-mobile-xs text-gray-500 dark:text-gray-500 text-center max-w-xs">
+              <p className="text-mobile-xs text-gray-500 text-center max-w-xs">
                 Optimized for {orientation} mode
               </p>
             )}
